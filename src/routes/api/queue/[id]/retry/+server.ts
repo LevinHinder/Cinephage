@@ -1,4 +1,4 @@
-import { error } from '@sveltejs/kit';
+import { error, isHttpError } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { db } from '#lib/server/db/index.js';
 import { downloadQueue, downloadClients } from '#lib/server/db/schema.js';
@@ -108,7 +108,6 @@ async function requestImport(
 	}
 }
 
-/** Returned, not thrown: the handler's catch answers a thrown error() with a 500. */
 function importFailedResponse(reason: string | undefined): Response {
 	return Response.json(
 		{
@@ -626,6 +625,16 @@ export const POST: RequestHandler = async ({ params, locals }) => {
 		});
 	} catch (err) {
 		if (err instanceof Error && 'status' in err) throw err;
+		// What error() threw above carries the status and the reason the client
+		// shows. Answer with it here: rethrown, the server error hook would
+		// replace the message of a 500 with a generic one.
+		if (isHttpError(err)) {
+			const details = { queueItemId: id, status: err.status, reason: err.body.message };
+			// A 4xx is an expected refusal, not a fault of the server.
+			if (err.status < 500) logger.warn(details, 'Download retry refused');
+			else logger.error(details, 'Error retrying download');
+			return Response.json({ success: false, error: err.body.message }, { status: err.status });
+		}
 		logger.error('Error retrying download', err instanceof Error ? err : undefined);
 		const message = err instanceof Error ? err.message : 'Failed to retry download';
 		return Response.json({ success: false, error: message }, { status: 500 });
