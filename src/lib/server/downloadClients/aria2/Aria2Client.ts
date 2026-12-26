@@ -46,7 +46,6 @@ interface Aria2BittorrentInfo {
 
 interface Aria2BittorrentMeta {
 	info?: Aria2BittorrentInfo;
-	infoHash?: string;
 }
 
 interface Aria2DownloadStatus {
@@ -60,6 +59,8 @@ interface Aria2DownloadStatus {
 	eta?: string;
 	dir?: string;
 	files?: Aria2File[];
+	/** BitTorrent only. A key of the download itself, not of `bittorrent`. */
+	infoHash?: string;
 	bittorrent?: Aria2BittorrentMeta;
 	errorMessage?: string;
 	/** Seeders aria2 is connected to (BitTorrent only) */
@@ -81,6 +82,7 @@ const ARIA2_FIELDS = [
 	'eta',
 	'dir',
 	'files',
+	'infoHash',
 	'bittorrent',
 	'errorMessage',
 	'numSeeders',
@@ -231,7 +233,7 @@ export class Aria2Client implements IDownloadClient {
 		const name = torrentName || fallbackName;
 		const savePath = item.dir || '';
 		const contentPath = firstPath || (savePath ? `${savePath.replace(/\/+$/, '')}/${name}` : name);
-		const hash = item.bittorrent?.infoHash?.toLowerCase() || item.gid;
+		const hash = item.infoHash?.toLowerCase() || item.gid;
 		let status = mapAria2Status(item.status, progress, uploadSpeed);
 		const isTorrent = !!item.bittorrent;
 		// A magnet's first download only fetches metadata: it has no info dict yet.
@@ -324,7 +326,7 @@ export class Aria2Client implements IDownloadClient {
 	private async findDownloadByHash(infoHash: string): Promise<DownloadInfo | null> {
 		const all = await this.listAllDownloads();
 		const normalized = infoHash.toLowerCase();
-		const found = all.find((item) => item.bittorrent?.infoHash?.toLowerCase() === normalized);
+		const found = all.find((item) => item.infoHash?.toLowerCase() === normalized);
 		return found ? this.mapDownload(found) : null;
 	}
 

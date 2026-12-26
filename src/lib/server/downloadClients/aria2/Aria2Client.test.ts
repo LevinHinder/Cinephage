@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Aria2Client } from './Aria2Client';
+import { ARIA2_HASH, fakeAria2, torrentEntry, type Aria2Entry } from '../../../../test/aria2-fake';
 
 describe('Aria2Client', () => {
 	beforeEach(() => {
@@ -23,7 +24,12 @@ describe('Aria2Client', () => {
 		eta: '0',
 		dir: '/downloads',
 		files: [{ path: '/downloads/test.mkv', length: '1000', selected: 'true' }],
-		bittorrent: { infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', info: { name: 'test' } }
+		infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+		bittorrent: {
+			announceList: [['http://tracker.example/announce']],
+			info: { name: 'test' },
+			mode: 'single'
+		}
 	};
 
 	function mockTellStatus(status: Record<string, unknown>): ReturnType<typeof vi.fn> {
@@ -130,7 +136,7 @@ describe('Aria2Client', () => {
 					completedLength: '0',
 					downloadSpeed: '100',
 					uploadSpeed: '0',
-					bittorrent: { infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+					bittorrent: { announceList: [['http://tracker.example/announce']] }
 				})
 			);
 			const d = await new Aria2Client({ host: 'localhost', port: 6800, useSsl: false }).getDownload(
@@ -167,7 +173,8 @@ describe('Aria2Client', () => {
 					completedLength: '65',
 					downloadSpeed: '0',
 					uploadSpeed: '0',
-					bittorrent: undefined
+					bittorrent: undefined,
+					infoHash: undefined
 				})
 			);
 			const d = await new Aria2Client({ host: 'localhost', port: 6800, useSsl: false }).getDownload(
@@ -175,6 +182,45 @@ describe('Aria2Client', () => {
 			);
 			expect(d?.status).toBe('downloading');
 			expect(d?.connectedSeeds).toBeUndefined();
+		});
+	});
+
+	function connect(entries: Aria2Entry[]) {
+		const aria2 = fakeAria2(entries);
+		vi.stubGlobal('fetch', vi.fn(aria2.fetch));
+		return { aria2, client: new Aria2Client({ host: 'localhost', port: 6800, useSsl: false }) };
+	}
+
+	describe('info hash', () => {
+		it('reads it from the download and finds the torrent by it', async () => {
+			const { client } = connect([torrentEntry()]);
+
+			const [listed] = await client.getDownloads();
+			expect(listed).toMatchObject({ id: 'b4d707e1897b303b', hash: ARIA2_HASH });
+			expect(await client.getDownload(ARIA2_HASH)).toMatchObject({ id: 'b4d707e1897b303b' });
+		});
+
+		it('pauses and resumes by it', async () => {
+			const { aria2, client } = connect([torrentEntry()]);
+
+			await client.pauseDownload(ARIA2_HASH);
+			await client.resumeDownload(ARIA2_HASH);
+
+			expect(aria2.calls).toEqual([
+				{ method: 'aria2.pause', gid: 'b4d707e1897b303b' },
+				{ method: 'aria2.unpause', gid: 'b4d707e1897b303b' }
+			]);
+		});
+
+		it('notices that a torrent is already there', async () => {
+			const { aria2, client } = connect([torrentEntry()]);
+
+			await expect(
+				client.addDownload({ infoHash: ARIA2_HASH, category: 'tv' })
+			).rejects.toMatchObject({
+				isDuplicate: true
+			});
+			expect(aria2.calls).toEqual([]);
 		});
 	});
 });
