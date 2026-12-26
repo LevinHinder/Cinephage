@@ -159,6 +159,18 @@ describe('download monitor with aria2', () => {
 		expect(requestImport).not.toHaveBeenCalled();
 	});
 
+	it('keeps an imported torrent that still seeds', async () => {
+		const id = await insertRow({ status: 'imported' });
+		const remove = () =>
+			// @ts-expect-error - exercising the private step directly
+			getDownloadMonitor().removeCompletedDownloads(enabledClients);
+
+		const seeding = connect([torrentEntry()]);
+		await remove();
+		expect(seeding.aria2.calls).toEqual([]);
+		expect(await getRow(id)).toBeDefined();
+	});
+
 	it('leaves downloads it did not add alone in the orphan clean-up', async () => {
 		const { aria2 } = connect([torrentEntry({ status: 'complete' }), httpEntry()]);
 

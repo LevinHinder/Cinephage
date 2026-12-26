@@ -358,4 +358,36 @@ describe('Aria2Client', () => {
 			expect(await contentPath(moved)).toBe('/elsewhere/episode.mkv');
 		});
 	});
+
+	describe('moving and removing', () => {
+		const flags = async (entry: Aria2Entry) => (await connect([entry]).client.getDownloads())[0];
+
+		it('keeps a torrent that seeds with nothing to upload', async () => {
+			expect(await flags(torrentEntry())).toMatchObject({
+				status: 'completed',
+				canMoveFiles: false,
+				canBeRemoved: false
+			});
+		});
+
+		it('has nothing to move or remove for a finished metadata step', async () => {
+			const step = metadataEntry({ status: 'complete', completedLength: '298' });
+
+			expect(await flags(step)).toMatchObject({ canMoveFiles: false, canBeRemoved: false });
+		});
+
+		it('keeps a finished torrent that is paused', async () => {
+			expect(await flags(torrentEntry({ status: 'paused' }))).toMatchObject({
+				canMoveFiles: false,
+				canBeRemoved: false
+			});
+		});
+
+		it('releases a torrent aria2 has completed', async () => {
+			expect(await flags(torrentEntry({ status: 'complete', seeder: undefined }))).toMatchObject({
+				canMoveFiles: true,
+				canBeRemoved: true
+			});
+		});
+	});
 });

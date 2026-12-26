@@ -327,15 +327,12 @@ export class Aria2Client implements IDownloadClient {
 			ratio,
 			addedOn: toDate(undefined),
 			completedOn: undefined,
-			canMoveFiles:
-				status !== 'downloading' &&
-				status !== 'stalled' &&
-				status !== 'seeding' &&
-				status !== 'queued',
 			// aria2 keeps finished torrents in 'active' (seeding) until their seed
 			// limits are met, then moves them to 'complete'. Only then are they
-			// safe to remove from the client.
-			canBeRemoved: status === 'completed',
+			// safe to move or remove. The mapped status says "completed" already
+			// while a torrent still seeds with nothing to upload at the moment.
+			canMoveFiles: item.status === 'complete' && !metadataPending,
+			canBeRemoved: item.status === 'complete' && !metadataPending,
 			errorMessage: item.errorMessage,
 			...(isTorrent
 				? {
