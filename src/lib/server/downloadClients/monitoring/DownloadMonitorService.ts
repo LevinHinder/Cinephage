@@ -2419,6 +2419,15 @@ export class DownloadMonitorService extends EventEmitter implements BackgroundSe
 		if (queueItem.importFailed && queueItem.status === 'failed') {
 			return;
 		}
+		// An album keeps its status while the music importer works on it
+		if (
+			queueItem.mediaItemId &&
+			(await import('#lib/server/music/MusicImportService.js')).musicImportService.isImporting(
+				queueItem.id
+			)
+		) {
+			return;
+		}
 
 		// Awaiting items: exponential backoff retry for vanished downloads
 		if (queueItem.status === 'awaiting') {
@@ -2574,10 +2583,12 @@ export class DownloadMonitorService extends EventEmitter implements BackgroundSe
 
 			// Mark as removed - the import service should have already imported it.
 			// If the import never ran, cancel the acquisition so the slot frees.
-			await db
+			// An import can have ended since the poll read the row. Its result stays.
+			const written = await db
 				.update(downloadQueue)
 				.set({ status: 'removed' })
-				.where(eq(downloadQueue.id, queueItem.id));
+				.where(and(eq(downloadQueue.id, queueItem.id), eq(downloadQueue.status, queueItem.status)));
+			if (written.changes === 0) return;
 			acquisitionService.cancelByQueueId(queueItem.id, 'download removed from client');
 
 			const item = rowToQueueItem({ ...queueItem, status: 'removed' });
