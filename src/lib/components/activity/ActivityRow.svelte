@@ -240,7 +240,7 @@
 
 	<td class="hidden lg:table-cell">
 		{#if activity.activitySource === 'monitoring' && activity.taskType}
-			{@const taskLabel = TASK_TYPE_LABELS[activity.taskType]}
+			{const taskLabel = $derived(TASK_TYPE_LABELS[activity.taskType])}
 			<div class="text-sm">
 				<span class="text-base-content/70">{taskLabel ?? activity.taskType}</span>
 			</div>
@@ -316,8 +316,10 @@
 								{m.activity_detail_transferMode()}
 							</span>
 							<span
-								class="rounded bg-base-100 px-2 py-1 font-semibold"
-								class:text-warning={activity.transferMode === 'copy'}
+								class={[
+									'rounded bg-base-100 px-2 py-1 font-semibold',
+									{ 'text-warning': activity.transferMode === 'copy' }
+								]}
 								title={activity.transferMode === 'copy'
 									? m.activity_detail_transferModeCopyWarning()
 									: undefined}
