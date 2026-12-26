@@ -684,13 +684,23 @@
 			.getPropertyValue('--color-base-200')
 			.trim();
 	});
+
+	// The manifest link is added after mount so it is not in the served HTML.
+	// AdGuard's "Mobile App Banners" filter strips it from that HTML, which
+	// breaks the page's styling.
+	let mounted = $state(false);
+	$effect(() => {
+		mounted = true;
+	});
 </script>
 
 <svelte:head>
 	<link rel="icon" type="image/png" href={withBase('/logo.png')} />
 	<link rel="apple-touch-icon" href={withBase('/apple-touch-icon.png')} />
-	<!-- With cookies, for the instances behind a proxy that asks for a sign-in. -->
-	<link rel="manifest" href={withBase('/manifest.webmanifest')} crossorigin="use-credentials" />
+	{#if mounted}
+		<!-- With cookies, for the instances behind a proxy that asks for a sign-in. -->
+		<link rel="manifest" href={withBase('/manifest.webmanifest')} crossorigin="use-credentials" />
+	{/if}
 	{#if headerColor}
 		<meta name="theme-color" content={headerColor} />
 	{/if}
