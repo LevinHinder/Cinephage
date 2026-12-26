@@ -125,12 +125,16 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(() => destroyTestDb(testDb));
 
 describe('download monitor with aria2', () => {
-	it('matches the row of a torrent and hands it to the import', async () => {
+	it('matches the row of a torrent and hands its folder to the import', async () => {
 		const id = await insertRow();
 
 		const row = await poll([torrentEntry()], id);
 
-		expect(row).toMatchObject({ status: 'completed', progress: '1' });
+		expect(row).toMatchObject({
+			status: 'completed',
+			progress: '1',
+			outputPath: `/data/downloads/${FOLDER}`
+		});
 		expect(requestImport).toHaveBeenCalledWith(id);
 	});
 
@@ -143,7 +147,7 @@ describe('download monitor with aria2', () => {
 
 		const real = torrentEntry({ gid: '5ef75417d83f75a4' });
 		const done = await poll([real, finishedMetadataEntry('5ef75417d83f75a4')], id);
-		expect(done).toMatchObject({ status: 'completed' });
+		expect(done).toMatchObject({ status: 'completed', outputPath: `/data/downloads/${FOLDER}` });
 	});
 
 	it('does not import a download that was removed before it finished', async () => {

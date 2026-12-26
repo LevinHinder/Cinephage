@@ -326,4 +326,36 @@ describe('Aria2Client', () => {
 			]);
 		});
 	});
+
+	describe('content path', () => {
+		const contentPath = async (entry: Aria2Entry) =>
+			(await connect([entry]).client.getDownloads())[0].contentPath;
+
+		it('is the folder of a multi-file torrent', async () => {
+			expect(await contentPath(torrentEntry())).toBe('/downloads/Example.Show.S01.1080p.WEB-GROUP');
+		});
+
+		it('is the folder when the download directory ends in a slash', async () => {
+			// As aria2 1.37.0 sends it: the file paths then hold "//".
+			expect(await contentPath(torrentEntry({}, { dir: '/downloads/' }))).toBe(
+				'/downloads/Example.Show.S01.1080p.WEB-GROUP'
+			);
+		});
+
+		it('is the file of a single-file torrent', async () => {
+			const path = '/downloads/Example.Movie.2024.mkv';
+			const single = torrentEntry({
+				bittorrent: { info: { name: 'Example.Movie.2024.mkv' }, mode: 'single' },
+				files: [{ path }]
+			});
+
+			expect(await contentPath(single)).toBe(path);
+		});
+
+		it('stays the first file when the files are not in the torrent folder', async () => {
+			const moved = torrentEntry({ files: [{ path: '/elsewhere/episode.mkv' }] });
+
+			expect(await contentPath(moved)).toBe('/elsewhere/episode.mkv');
+		});
+	});
 });

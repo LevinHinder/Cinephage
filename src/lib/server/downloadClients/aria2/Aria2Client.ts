@@ -46,6 +46,7 @@ interface Aria2BittorrentInfo {
 
 interface Aria2BittorrentMeta {
 	info?: Aria2BittorrentInfo;
+	mode?: 'single' | 'multi';
 }
 
 interface Aria2DownloadStatus {
@@ -149,6 +150,24 @@ function fileBaseName(pathValue: string): string {
 	const normalized = pathValue.replace(/\/+$/, '');
 	const parts = normalized.split('/');
 	return parts[parts.length - 1] || normalized;
+}
+
+/**
+ * Where a download's content is: the folder of a multi-file torrent, else the
+ * first file. The importers read everything under what they are given.
+ */
+function contentPathOf(item: Aria2DownloadStatus, name: string): string {
+	// A download directory given with a trailing slash shows as "//" in file paths.
+	const collapse = (path: string) => path.replace(/\/{2,}/g, '/');
+	const dir = item.dir?.replace(/\/+$/, '');
+	const firstPath = item.files?.[0]?.path;
+	const torrentName = item.bittorrent?.info?.name;
+	if (item.bittorrent?.mode === 'multi' && torrentName && firstPath && dir !== undefined) {
+		const folder = collapse(`${dir}/${torrentName}`);
+		// Only when the files really are there (aria2 can be told to put them elsewhere).
+		if (collapse(firstPath).startsWith(`${folder}/`)) return folder;
+	}
+	return firstPath || (item.dir ? `${dir}/${name}` : name);
 }
 
 function mapAria2Status(status: string, progress: number, uploadSpeed: number): Aria2Status {
@@ -278,9 +297,7 @@ export class Aria2Client implements IDownloadClient {
 		const name = torrentName || fallbackName;
 		const savePath = item.dir || '';
 		// Empty until the metadata is there, as the monitor expects of a torrent.
-		const contentPath = metadataPending
-			? ''
-			: firstPath || (savePath ? `${savePath.replace(/\/+$/, '')}/${name}` : name);
+		const contentPath = metadataPending ? '' : contentPathOf(item, name);
 		const hash = item.infoHash?.toLowerCase() || item.gid;
 		let status = mapAria2Status(item.status, progress, uploadSpeed);
 		// aria2 has no stalled state: an active torrent still fetching metadata,
