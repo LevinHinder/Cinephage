@@ -2605,6 +2605,7 @@
 	"activity_filters_audioCodec": "Аудиокодек",
 	"activity_filters_allAudioCodecs": "Все аудиокодеки",
 	"activity_source_manual": "Вручную",
+	"activity_source_manualImport": "Ручной импорт",
 	"music_addMusicHint": "Поиск исполнителя, альбома или песни.",
 	"music_filters": "Фильтры",
 	"music_filterFile": "Статус файлов",

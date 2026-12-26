@@ -2605,6 +2605,7 @@
 	"activity_filters_audioCodec": "Códec de audio",
 	"activity_filters_allAudioCodecs": "Todos los códecs de audio",
 	"activity_source_manual": "Manual",
+	"activity_source_manualImport": "Importación manual",
 	"music_addMusicHint": "Busca un artista, álbum o canción.",
 	"music_filters": "Filtros",
 	"music_filterFile": "Estado del archivo",

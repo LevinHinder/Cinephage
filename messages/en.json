@@ -2944,6 +2944,7 @@
 	"activity_filters_audioCodec": "Audio Codec",
 	"activity_filters_allAudioCodecs": "All Audio Codecs",
 	"activity_source_manual": "Manual",
+	"activity_source_manualImport": "Manual Import",
 	"music_addMusicHint": "Search for an artist, album, or song.",
 	"music_filters": "Filters",
 	"music_filterFile": "File status",

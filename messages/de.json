@@ -2605,6 +2605,7 @@
 	"activity_filters_audioCodec": "Audiocodec",
 	"activity_filters_allAudioCodecs": "Alle Audiocodecs",
 	"activity_source_manual": "Manuell",
+	"activity_source_manualImport": "Manueller Import",
 	"music_addMusicHint": "Nach Künstler, Album oder Titel suchen.",
 	"music_filters": "Filter",
 	"music_filterFile": "Dateistatus",
