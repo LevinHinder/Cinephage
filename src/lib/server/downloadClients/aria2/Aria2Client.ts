@@ -98,7 +98,13 @@ const ARIA2_FIELDS = [
 const LIVE_STATUSES = new Set(['active', 'waiting', 'paused']);
 /** aria2's exit status for "this info hash is already being downloaded". */
 const ERROR_DUPLICATE_INFO_HASH = '12';
-
+// aria2 stops a download in the background and refuses to drop its result until
+// then. It can stay "active" for as long as a tracker leaves the "stopped"
+// announce unanswered, so after a few tries the stop is forced. All tries make
+// 2 seconds of waiting: the queue's delete route gives a client 3 seconds.
+const RESULT_REMOVAL_ATTEMPTS = 5;
+const ATTEMPTS_BEFORE_FORCE = 3;
+const RESULT_REMOVAL_DELAY_MS = 500;
 /**
  * Entries aria2 keeps listing that are no download any more: one that was
  * removed before it finished, the refused second add of a torrent, and a
@@ -501,14 +507,55 @@ export class Aria2Client implements IDownloadClient {
 		return all.find((download) => download.id === id || download.hash === id) ?? null;
 	}
 
-	async removeDownload(id: string, _deleteFiles: boolean = false): Promise<void> {
-		const target = await this.getDownload(id);
-		const gid = target?.id || id;
+	/**
+	 * Every entry of a download: one torrent can have several, and they all have
+	 * to go. Running ones first, one per gid.
+	 */
+	private async findEntries(id: string): Promise<Aria2DownloadStatus[]> {
+		const all = await this.listAllDownloads();
+		const hash = (all.find((item) => item.gid === id)?.infoHash ?? id).toLowerCase();
+		const entries = new Map<string, Aria2DownloadStatus>();
+		for (const item of all) {
+			if (item.gid !== id && item.infoHash?.toLowerCase() !== hash) continue;
+			// A download that is just stopping can be in two of aria2's lists.
+			if (!entries.has(item.gid)) entries.set(item.gid, item);
+		}
+		return [...entries.values()];
+	}
 
-		try {
-			await this.rpcRequest<string>('aria2.remove', [gid]);
-		} catch {
-			await this.rpcRequest<string>('aria2.forceRemove', [gid]);
+	/** Drops the result of a download that was just told to stop. */
+	private async removeStopping(gid: string): Promise<void> {
+		for (let attempt = 1; attempt <= RESULT_REMOVAL_ATTEMPTS; attempt++) {
+			if (attempt > 1) {
+				await new Promise((resolve) => setTimeout(resolve, RESULT_REMOVAL_DELAY_MS));
+			}
+			try {
+				await this.rpcRequest<string>('aria2.removeDownloadResult', [gid]);
+				return;
+			} catch {
+				// Still stopping. Giving up after the last try is no error: aria2 has
+				// taken the order, and the download stays listed until it is done.
+			}
+			if (attempt === ATTEMPTS_BEFORE_FORCE) {
+				// Does not wait for trackers. Refused if it has stopped meanwhile.
+				await this.rpcRequest<string>('aria2.forceRemove', [gid]).catch(() => {});
+			}
+		}
+	}
+
+	/** Takes the download out of aria2's lists. aria2 never deletes the files. */
+	async removeDownload(id: string, _deleteFiles: boolean = false): Promise<void> {
+		for (const { gid, status } of await this.findEntries(id)) {
+			if (!LIVE_STATUSES.has(status)) {
+				await this.rpcRequest<string>('aria2.removeDownloadResult', [gid]);
+				continue;
+			}
+			try {
+				await this.rpcRequest<string>('aria2.remove', [gid]);
+			} catch {
+				await this.rpcRequest<string>('aria2.forceRemove', [gid]);
+			}
+			await this.removeStopping(gid);
 		}
 	}
 

@@ -390,4 +390,187 @@ describe('Aria2Client', () => {
 			});
 		});
 	});
+
+	describe('removing', () => {
+		const GID = 'b4d707e1897b303b';
+
+		it('removes a completed torrent from the result list', async () => {
+			const { aria2, client } = connect([torrentEntry({ status: 'complete' })]);
+
+			await client.removeDownload(ARIA2_HASH);
+
+			expect(aria2.calls).toEqual([{ method: 'aria2.removeDownloadResult', gid: GID }]);
+			expect(aria2.gids()).toEqual([]);
+		});
+
+		it('stops a running torrent and removes what is left of it', async () => {
+			const { aria2, client } = connect([torrentEntry()]);
+
+			await client.removeDownload(ARIA2_HASH);
+
+			expect(aria2.calls.map((c) => c.method)).toEqual([
+				'aria2.remove',
+				'aria2.removeDownloadResult'
+			]);
+			expect(aria2.gids()).toEqual([]);
+		});
+
+		it('waits for aria2 to finish stopping', async () => {
+			vi.useFakeTimers();
+			const aria2 = fakeAria2([torrentEntry()]);
+			let refusals = 2;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init?: RequestInit) =>
+					String(init?.body).includes('removeDownloadResult') && refusals-- > 0
+						? new Response('{}', { status: 400 })
+						: aria2.fetch(url, init)
+				)
+			);
+			const client = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
+
+			const removal = client.removeDownload(ARIA2_HASH);
+			await vi.runAllTimersAsync();
+			await removal;
+			vi.useRealTimers();
+
+			expect(aria2.gids()).toEqual([]);
+			expect(aria2.calls.map((c) => c.method)).not.toContain('aria2.forceRemove');
+		});
+
+		it('takes a refused forced stop for a download that stopped by itself', async () => {
+			vi.useFakeTimers();
+			const aria2 = fakeAria2([torrentEntry()]);
+			let refusals = 3;
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init?: RequestInit) =>
+					String(init?.body).includes('removeDownloadResult') && refusals-- > 0
+						? new Response('{}', { status: 400 })
+						: aria2.fetch(url, init)
+				)
+			);
+			const client = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
+
+			const removal = client.removeDownload(ARIA2_HASH);
+			await vi.runAllTimersAsync();
+			await expect(removal).resolves.toBeUndefined();
+			vi.useRealTimers();
+
+			expect(aria2.gids()).toEqual([]);
+		});
+
+		async function removeWithSilentTracker() {
+			vi.useFakeTimers();
+			const aria2 = fakeAria2([torrentEntry()], { silentTracker: true });
+			vi.stubGlobal('fetch', vi.fn(aria2.fetch));
+			const client = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
+
+			const removal = client.removeDownload(ARIA2_HASH);
+			await vi.runAllTimersAsync();
+			await removal;
+			vi.useRealTimers();
+			return { aria2, client };
+		}
+
+		it('forces the stop when aria2 waits for a silent tracker', async () => {
+			const { aria2 } = await removeWithSilentTracker();
+
+			expect(aria2.calls.map((c) => c.method)).toEqual([
+				'aria2.remove',
+				'aria2.removeDownloadResult',
+				'aria2.removeDownloadResult',
+				'aria2.removeDownloadResult',
+				'aria2.forceRemove',
+				'aria2.removeDownloadResult'
+			]);
+			expect(aria2.gids()).toEqual([]);
+		});
+
+		it('can add the torrent again once such a removal has returned', async () => {
+			const { aria2, client } = await removeWithSilentTracker();
+
+			await client.addDownload({ infoHash: ARIA2_HASH, category: 'tv' });
+
+			expect(aria2.calls.at(-1)).toEqual({ method: 'aria2.addUri' });
+			expect(await client.getDownloads()).toEqual([]);
+		});
+
+		it('gives up without an error when aria2 will not let go', async () => {
+			vi.useFakeTimers();
+			const aria2 = fakeAria2([torrentEntry()]);
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init?: RequestInit) => {
+					const body = String(init?.body);
+					if (body.includes('removeDownloadResult')) return new Response('{}', { status: 400 });
+					if (/aria2\.(remove|forceRemove)"/.test(body)) return Response.json({ result: 'ok' });
+					return aria2.fetch(url, init);
+				})
+			);
+
+			const client = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
+
+			const started = Date.now();
+			const removal = client.removeDownload(ARIA2_HASH);
+			await vi.runAllTimersAsync();
+			await expect(removal).resolves.toBeUndefined();
+			// The queue's delete route gives a client 3 seconds.
+			expect(Date.now() - started).toBeLessThanOrEqual(2500);
+			vi.useRealTimers();
+
+			// Still there, and said to be there.
+			expect(await client.getDownloads()).toHaveLength(1);
+		});
+
+		it('asks once when two of the lists hold the same download', async () => {
+			const aria2 = fakeAria2([torrentEntry()]);
+			vi.stubGlobal(
+				'fetch',
+				vi.fn(async (url: string, init?: RequestInit) =>
+					String(init?.body).includes('aria2.tellStopped')
+						? Response.json({ result: [torrentEntry({ status: 'removed' })] })
+						: aria2.fetch(url, init)
+				)
+			);
+			const client = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
+
+			await client.removeDownload(ARIA2_HASH);
+
+			expect(aria2.calls.map((c) => c.method)).toEqual([
+				'aria2.remove',
+				'aria2.removeDownloadResult'
+			]);
+		});
+
+		it('removes every entry of the torrent and nothing else', async () => {
+			const real = torrentEntry({ status: 'complete', following: '7da68c3dc0233d7b' });
+			const { aria2, client } = connect([
+				finishedMetadataEntry(GID),
+				real,
+				duplicateAddEntry(),
+				httpEntry()
+			]);
+
+			await client.removeDownload(ARIA2_HASH);
+
+			expect(aria2.gids()).toEqual([httpEntry().gid]);
+		});
+
+		it('takes a gid as well', async () => {
+			const { aria2, client } = connect([httpEntry(), torrentEntry({ status: 'complete' })]);
+
+			await client.removeDownload(httpEntry().gid);
+
+			expect(aria2.gids()).toEqual([GID]);
+		});
+
+		it('does nothing for a download aria2 no longer has', async () => {
+			const { aria2, client } = connect([httpEntry()]);
+
+			await client.removeDownload(ARIA2_HASH);
+
+			expect(aria2.calls).toEqual([]);
+		});
+	});
 });

@@ -39,7 +39,8 @@ vi.mock('../import', () => ({
 let enabledClients: { client: DownloadClient; instance: Aria2Client }[] = [];
 vi.mock('../DownloadClientManager', () => ({
 	getDownloadClientManager: () => ({
-		getEnabledClients: async () => enabledClients
+		getEnabledClients: async () => enabledClients,
+		getClientInstance: async () => enabledClients[0]?.instance
 	})
 }));
 
@@ -72,8 +73,8 @@ const client: DownloadClient = {
 	priority: 1
 };
 
-function connect(entries: Aria2Entry[]) {
-	const aria2 = fakeAria2(entries);
+function connect(entries: Aria2Entry[], options?: { silentTracker: boolean }) {
+	const aria2 = fakeAria2(entries, options);
 	vi.stubGlobal('fetch', vi.fn(aria2.fetch));
 	const instance = new Aria2Client({ host: 'localhost', port: 6800, useSsl: false });
 	enabledClients = [{ client, instance }];
@@ -159,7 +160,7 @@ describe('download monitor with aria2', () => {
 		expect(requestImport).not.toHaveBeenCalled();
 	});
 
-	it('keeps an imported torrent that still seeds', async () => {
+	it('removes an imported torrent only once aria2 has completed it', async () => {
 		const id = await insertRow({ status: 'imported' });
 		const remove = () =>
 			// @ts-expect-error - exercising the private step directly
@@ -169,6 +170,39 @@ describe('download monitor with aria2', () => {
 		await remove();
 		expect(seeding.aria2.calls).toEqual([]);
 		expect(await getRow(id)).toBeDefined();
+
+		const complete = connect([torrentEntry({ status: 'complete' })]);
+		await remove();
+		expect(complete.aria2.gids()).toEqual([]);
+		expect(await getRow(id)).toBeUndefined();
+	});
+
+	it('keeps a row failed after removing a download a silent tracker holds up', async () => {
+		const id = await insertRow({ status: 'stalled' });
+		const { aria2, instance } = connect([torrentEntry({}, { done: 98304 })], {
+			silentTracker: true
+		});
+		const poll = async () =>
+			// @ts-expect-error - exercising the private poll directly
+			getDownloadMonitor().pollClient(client, instance, [await getRow(id)]);
+		// A poll of its own while the removal still waits for aria2.
+		let polledMeanwhile = false;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				if (!polledMeanwhile && String(init?.body).includes('removeDownloadResult')) {
+					polledMeanwhile = true;
+					await poll();
+				}
+				return aria2.fetch(url, init);
+			})
+		);
+
+		expect(await getDownloadMonitor().failBlocklistAndSearch(id)).toBe(true);
+		await poll();
+
+		expect(polledMeanwhile).toBe(true);
+		expect((await getRow(id)).status).toBe('failed');
 	});
 
 	it('leaves downloads it did not add alone in the orphan clean-up', async () => {

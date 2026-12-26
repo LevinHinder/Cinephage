@@ -118,9 +118,11 @@ const LISTS: Record<string, string[]> = {
 
 /**
  * Serves the entries and applies remove, pause and unpause to them. Like
- * aria2, it answers only with the keys a caller asks for.
+ * aria2, it answers only with the keys a caller asks for. With a silent
+ * tracker, aria2.remove is taken but the download stays "active" until it
+ * is forced.
  */
-export function fakeAria2(entries: Aria2Entry[]) {
+export function fakeAria2(entries: Aria2Entry[], { silentTracker = false } = {}) {
 	const calls: { method: string; gid?: string }[] = [];
 	const state = entries.map((entry) => ({ ...entry }));
 
@@ -164,6 +166,7 @@ export function fakeAria2(entries: Aria2Entry[]) {
 			case 'aria2.remove':
 			case 'aria2.forceRemove':
 				if (!LIVE.includes(entry.status)) return refuse(`Active Download not found for GID#${gid}`);
+				if (silentTracker && method === 'aria2.remove') return answer(gid);
 				// A finished torrent ends as "complete", an unfinished one as "removed".
 				entry.status = entry.completedLength === entry.totalLength ? 'complete' : 'removed';
 				return answer(gid);
