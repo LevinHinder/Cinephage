@@ -3368,6 +3368,18 @@ export class DownloadMonitorService extends EventEmitter implements BackgroundSe
 	}
 
 	/**
+	 * Tell the listeners that a row has been imported. For an importer that
+	 * writes the row itself; markImported() includes it.
+	 */
+	async announceImported(id: string): Promise<void> {
+		const item = await this.getQueueItem(id);
+		if (item) {
+			this.emit('queue:imported', item);
+			this.emitSSE('queue:imported', item);
+		}
+	}
+
+	/**
 	 * Mark a queue item as imported.
 	 *
 	 * For torrents: Sets status to 'seeding-imported' to indicate file is imported
@@ -3399,11 +3411,7 @@ export class DownloadMonitorService extends EventEmitter implements BackgroundSe
 			})
 			.where(eq(downloadQueue.id, id));
 
-		const updatedItem = await this.getQueueItem(id);
-		if (updatedItem) {
-			this.emit('queue:imported', updatedItem);
-			this.emitSSE('queue:imported', updatedItem);
-		}
+		await this.announceImported(id);
 
 		logger.info(
 			{
