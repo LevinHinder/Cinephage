@@ -62,6 +62,9 @@ interface Aria2DownloadStatus {
 	/** BitTorrent only. A key of the download itself, not of `bittorrent`. */
 	infoHash?: string;
 	bittorrent?: Aria2BittorrentMeta;
+	errorCode?: string;
+	/** Downloads started by this one: a magnet's metadata starts the real one. */
+	followedBy?: string[];
 	errorMessage?: string;
 	/** Seeders aria2 is connected to (BitTorrent only) */
 	numSeeders?: string;
@@ -84,10 +87,50 @@ const ARIA2_FIELDS = [
 	'files',
 	'infoHash',
 	'bittorrent',
+	'errorCode',
+	'followedBy',
 	'errorMessage',
 	'numSeeders',
 	'connections'
 ];
+
+const LIVE_STATUSES = new Set(['active', 'waiting', 'paused']);
+/** aria2's exit status for "this info hash is already being downloaded". */
+const ERROR_DUPLICATE_INFO_HASH = '12';
+
+/**
+ * Entries aria2 keeps listing that are no download any more: one that was
+ * removed before it finished, the refused second add of a torrent, and a
+ * magnet's metadata step once the real download exists.
+ */
+function isLeftover(item: Aria2DownloadStatus): boolean {
+	return (
+		item.status === 'removed' ||
+		item.errorCode === ERROR_DUPLICATE_INFO_HASH ||
+		(!!item.infoHash && item.status === 'complete' && !!item.followedBy?.length)
+	);
+}
+
+/** Which of several entries of one torrent speaks for it; higher wins. */
+function entryRank(item: Aria2DownloadStatus): number {
+	if (LIVE_STATUSES.has(item.status)) return item.bittorrent?.info ? 3 : 2;
+	return item.status === 'complete' ? 1 : 0;
+}
+
+/**
+ * One entry per torrent. Cinephage knows a torrent by its info hash, and aria2
+ * can list the same hash more than once.
+ */
+function currentDownloads(items: Aria2DownloadStatus[]): Aria2DownloadStatus[] {
+	const byKey = new Map<string, Aria2DownloadStatus>();
+	for (const item of items) {
+		if (isLeftover(item)) continue;
+		const key = item.infoHash?.toLowerCase() || item.gid;
+		const other = byKey.get(key);
+		if (!other || entryRank(item) >= entryRank(other)) byKey.set(key, item);
+	}
+	return [...byKey.values()];
+}
 
 function toNumber(value: string | number | undefined): number {
 	if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
@@ -126,8 +169,6 @@ function mapAria2Status(status: string, progress: number, uploadSpeed: number): 
 		case 'error':
 			return 'error';
 		case 'complete':
-			return 'completed';
-		case 'removed':
 			return 'completed';
 		default:
 			return progress >= 1 ? 'completed' : 'downloading';
@@ -219,8 +260,12 @@ export class Aria2Client implements IDownloadClient {
 	}
 
 	private mapDownload(item: Aria2DownloadStatus): DownloadInfo {
-		const totalLength = toNumber(item.totalLength);
-		const completedLength = toNumber(item.completedLength);
+		const isTorrent = !!item.bittorrent;
+		// A magnet's first download only fetches metadata: it has no info dict yet.
+		const metadataPending = isTorrent ? !item.bittorrent?.info : undefined;
+		// Its lengths are those of the metadata, not of anything to import.
+		const totalLength = metadataPending ? 0 : toNumber(item.totalLength);
+		const completedLength = metadataPending ? 0 : toNumber(item.completedLength);
 		const progress = totalLength > 0 ? Math.max(0, Math.min(1, completedLength / totalLength)) : 0;
 		const downloadSpeed = toNumber(item.downloadSpeed);
 		const uploadSpeed = toNumber(item.uploadSpeed);
@@ -232,20 +277,19 @@ export class Aria2Client implements IDownloadClient {
 		const fallbackName = firstPath ? fileBaseName(firstPath) : item.gid;
 		const name = torrentName || fallbackName;
 		const savePath = item.dir || '';
-		const contentPath = firstPath || (savePath ? `${savePath.replace(/\/+$/, '')}/${name}` : name);
+		// Empty until the metadata is there, as the monitor expects of a torrent.
+		const contentPath = metadataPending
+			? ''
+			: firstPath || (savePath ? `${savePath.replace(/\/+$/, '')}/${name}` : name);
 		const hash = item.infoHash?.toLowerCase() || item.gid;
 		let status = mapAria2Status(item.status, progress, uploadSpeed);
-		const isTorrent = !!item.bittorrent;
-		// A magnet's first download only fetches metadata: it has no info dict yet.
-		const metadataPending = isTorrent ? !item.bittorrent?.info : undefined;
 		// aria2 has no stalled state: an active torrent still fetching metadata,
 		// or receiving nothing, is stalled (qBittorrent's metaDL / stalledDL), so
 		// the stalled timeouts and the dead-torrent check apply to it.
 		if (
-			isTorrent &&
-			status === 'downloading' &&
-			progress < 1 &&
-			(metadataPending || downloadSpeed === 0)
+			(isTorrent && status === 'downloading' && progress < 1 && downloadSpeed === 0) ||
+			// Never finished, also when aria2 calls the metadata step complete.
+			(metadataPending && (status === 'downloading' || status === 'completed'))
 		) {
 			status = 'stalled';
 		}
@@ -324,7 +368,7 @@ export class Aria2Client implements IDownloadClient {
 	}
 
 	private async findDownloadByHash(infoHash: string): Promise<DownloadInfo | null> {
-		const all = await this.listAllDownloads();
+		const all = currentDownloads(await this.listAllDownloads());
 		const normalized = infoHash.toLowerCase();
 		const found = all.find((item) => item.infoHash?.toLowerCase() === normalized);
 		return found ? this.mapDownload(found) : null;
@@ -358,7 +402,8 @@ export class Aria2Client implements IDownloadClient {
 		const infoHash = await this.extractInfoHash(options);
 		if (infoHash) {
 			const existing = await this.findDownloadByHash(infoHash);
-			if (existing) {
+			// A torrent that ended in an error can be added again.
+			if (existing && existing.status !== 'error') {
 				const duplicateError = new Error(
 					`Torrent already exists in Aria2: ${existing.name} (${existing.status}, ${Math.round(existing.progress * 100)}%)`
 				);
@@ -409,7 +454,9 @@ export class Aria2Client implements IDownloadClient {
 	}
 
 	async getDownloads(category?: string): Promise<DownloadInfo[]> {
-		const downloads = (await this.listAllDownloads()).map((item) => this.mapDownload(item));
+		const downloads = currentDownloads(await this.listAllDownloads()).map((item) =>
+			this.mapDownload(item)
+		);
 		if (!category?.trim()) {
 			return downloads;
 		}
@@ -425,7 +472,8 @@ export class Aria2Client implements IDownloadClient {
 					id,
 					ARIA2_FIELDS
 				]);
-				return this.mapDownload(status);
+				if (!isLeftover(status)) return this.mapDownload(status);
+				return status.infoHash ? await this.findDownloadByHash(status.infoHash) : null;
 			} catch {
 				return null;
 			}

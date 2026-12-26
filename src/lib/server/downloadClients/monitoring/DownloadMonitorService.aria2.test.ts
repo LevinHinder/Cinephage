@@ -9,7 +9,9 @@ import { createTestDb, destroyTestDb, clearTestDb } from '../../../../test/db-he
 import {
 	ARIA2_HASH,
 	fakeAria2,
+	finishedMetadataEntry,
 	httpEntry,
+	metadataEntry,
 	torrentEntry,
 	type Aria2Entry
 } from '../../../../test/aria2-fake';
@@ -130,6 +132,27 @@ describe('download monitor with aria2', () => {
 
 		expect(row).toMatchObject({ status: 'completed', progress: '1' });
 		expect(requestImport).toHaveBeenCalledWith(id);
+	});
+
+	it('follows a magnet from the metadata step to the real download', async () => {
+		const id = await insertRow();
+
+		const waiting = await poll([metadataEntry()], id);
+		expect(waiting).toMatchObject({ status: 'stalled', outputPath: null });
+		expect(requestImport).not.toHaveBeenCalled();
+
+		const real = torrentEntry({ gid: '5ef75417d83f75a4' });
+		const done = await poll([real, finishedMetadataEntry('5ef75417d83f75a4')], id);
+		expect(done).toMatchObject({ status: 'completed' });
+	});
+
+	it('does not import a download that was removed before it finished', async () => {
+		const id = await insertRow({ status: 'downloading' });
+
+		const row = await poll([torrentEntry({ status: 'removed' }, { done: 98304 })], id);
+
+		expect(row.status).toBe('awaiting');
+		expect(requestImport).not.toHaveBeenCalled();
 	});
 
 	it('leaves downloads it did not add alone in the orphan clean-up', async () => {

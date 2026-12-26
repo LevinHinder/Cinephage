@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Aria2Client } from './Aria2Client';
-import { ARIA2_HASH, fakeAria2, torrentEntry, type Aria2Entry } from '../../../../test/aria2-fake';
+import {
+	ARIA2_HASH,
+	duplicateAddEntry,
+	fakeAria2,
+	finishedMetadataEntry,
+	httpEntry,
+	metadataEntry,
+	torrentEntry,
+	type Aria2Entry
+} from '../../../../test/aria2-fake';
 
 describe('Aria2Client', () => {
 	beforeEach(() => {
@@ -221,6 +230,100 @@ describe('Aria2Client', () => {
 				isDuplicate: true
 			});
 			expect(aria2.calls).toEqual([]);
+		});
+	});
+
+	describe('one download per torrent', () => {
+		const REAL = '5ef75417d83f75a4';
+		const real = () => torrentEntry({ gid: REAL, following: '7da68c3dc0233d7b' });
+
+		it('reports the metadata step of a magnet while it is the only entry', async () => {
+			const { client } = connect([metadataEntry()]);
+
+			expect(await client.getDownloads()).toMatchObject([
+				{ hash: ARIA2_HASH, status: 'stalled', metadataPending: true, contentPath: '' }
+			]);
+		});
+
+		it('does not call a finished metadata step a finished download', async () => {
+			const { client } = connect([
+				metadataEntry({ status: 'complete', completedLength: '298', totalLength: '298' })
+			]);
+
+			expect(await client.getDownloads()).toMatchObject([
+				{ status: 'stalled', progress: 0, size: 0 }
+			]);
+		});
+
+		it('reports the real download once it exists', async () => {
+			const { client } = connect([real(), finishedMetadataEntry(REAL)]);
+
+			expect(await client.getDownloads()).toMatchObject([{ id: REAL, hash: ARIA2_HASH }]);
+			expect(await client.getDownload('7da68c3dc0233d7b')).toMatchObject({ id: REAL });
+		});
+
+		it('leaves the finished metadata step out when the real download is gone', async () => {
+			const { client } = connect([finishedMetadataEntry(REAL)]);
+
+			expect(await client.getDownloads()).toEqual([]);
+			expect(await client.getDownload(ARIA2_HASH)).toBeNull();
+		});
+
+		it('prefers the real download over a metadata step of the same torrent', async () => {
+			const { client } = connect([real(), metadataEntry()]);
+
+			expect(await client.getDownloads()).toMatchObject([{ id: REAL }]);
+		});
+
+		it('ignores the refused second add of a torrent', async () => {
+			const { client } = connect([torrentEntry(), duplicateAddEntry()]);
+			expect(await client.getDownloads()).toMatchObject([{ status: 'completed' }]);
+
+			const gone = connect([duplicateAddEntry()]).client;
+			expect(await gone.getDownloads()).toEqual([]);
+		});
+
+		it('prefers a completed download over an older failed one', async () => {
+			const done = torrentEntry({ status: 'complete' });
+			const failed = torrentEntry({ gid: 'aaaaaaaaaaaaaaaa', status: 'error', errorCode: '13' });
+			const { client } = connect([done, failed]);
+
+			expect(await client.getDownloads()).toMatchObject([{ id: done.gid, status: 'completed' }]);
+		});
+
+		it('prefers the running download over an older failed one', async () => {
+			const failed = torrentEntry({ gid: 'aaaaaaaaaaaaaaaa', status: 'error', errorCode: '13' });
+			const { client } = connect([torrentEntry(), failed]);
+
+			expect(await client.getDownloads()).toMatchObject([{ id: 'b4d707e1897b303b' }]);
+		});
+
+		it('adds a torrent again that only ended in an error', async () => {
+			const { client } = connect([torrentEntry({ status: 'error', errorCode: '13' })]);
+
+			await expect(client.addDownload({ infoHash: ARIA2_HASH, category: 'tv' })).resolves.toBe(
+				ARIA2_HASH
+			);
+		});
+
+		it('drops a download that was removed before it finished', async () => {
+			const removed = torrentEntry({ status: 'removed' }, { done: 98304 });
+			const { client } = connect([removed]);
+
+			expect(await client.getDownloads()).toEqual([]);
+			expect(await client.getDownload(removed.gid)).toBeNull();
+			await expect(client.addDownload({ infoHash: ARIA2_HASH, category: 'tv' })).resolves.toBe(
+				ARIA2_HASH
+			);
+		});
+
+		it('keeps plain HTTP downloads, each under its gid', async () => {
+			const { client } = connect([httpEntry(), httpEntry({ gid: 'beb616ec8cf199bc' })]);
+
+			expect((await client.getDownloads()).map((d) => d.hash)).toEqual([
+				'99d5f070cfaa66a3',
+				'beb616ec8cf199bc'
+			]);
 		});
 	});
 });
